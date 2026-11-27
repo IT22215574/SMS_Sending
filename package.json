@@ -1,7 +1,7 @@
 {
   "name": "ekrain-sms",
-  "version": "1.0.1",
-  "description": "Ekrain SMS service — outgoing SMS powered by QuickSend",
+  "version": "1.0.2",
+  "description": "Ekrain SMS service — outgoing SMS",
   "author": "Ekrain",
   "private": true,
   "main": "src/main.js",

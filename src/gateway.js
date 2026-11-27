@@ -21,7 +21,7 @@ async function sendSms(credentials, message, fetchImpl = fetch) {
     }
     return { status, httpStatus: response.status, detail: detail || `HTTP ${response.status}: no response body.`, completedAt: new Date().toISOString() };
   } catch {
-    return { status: 'unknown', detail: 'No confirmed response was received. The SMS may have been accepted. Check the QuickSend dashboard before sending again.', completedAt: new Date().toISOString() };
+    return { status: 'unknown', detail: 'No confirmed response was received. The SMS may have been accepted. Check your account dashboard before sending again.', completedAt: new Date().toISOString() };
   }
 }
 module.exports = { sendSms, ENDPOINT };

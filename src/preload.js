@@ -11,5 +11,6 @@ contextBridge.exposeInMainWorld('ekrain', {
   messageInfo: text => invoke('message:info', text),
   saveSettings: input => invoke('settings:save', input),
   send: input => invoke('message:send', input),
-  exportHistory: () => invoke('history:export')
+  exportHistory: input => invoke('history:export', input),
+  importHistory: input => invoke('history:import', input)
 });

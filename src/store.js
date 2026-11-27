@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { normalizePhone } = require('./phone');
+const { validateWorkspace } = require('./backup');
 
 class Store {
   constructor(directory) {
@@ -14,7 +15,7 @@ class Store {
       if (this.data.version !== 1 || !Array.isArray(this.data.contacts) || !Array.isArray(this.data.messages)) throw new Error('The saved workspace could not be read. Restore a valid backup before continuing.');
     }
     if (this.data.messages.some(m => m.status === 'sending')) {
-      this.data.messages.forEach(m => { if (m.status === 'sending') { m.status = 'unknown'; m.detail = 'The app closed before the result was saved. Check the QuickSend dashboard before sending again.'; } });
+      this.data.messages.forEach(m => { if (m.status === 'sending') { m.status = 'unknown'; m.detail = 'The app closed before the result was saved. Check your account dashboard before sending again.'; } });
       this.persist();
     }
   }
@@ -30,6 +31,16 @@ class Store {
     catch (error) { this.data = previous; throw error; }
   }
   snapshot() { return structuredClone(this.data); }
+  restore(workspace) {
+    const restored = validateWorkspace(workspace);
+    for (const message of restored.messages) {
+      if (message.status === 'sending') {
+        message.status = 'unknown';
+        message.detail = 'This request was unfinished when backed up. Check your account dashboard before sending again.';
+      }
+    }
+    return this.transaction(() => { this.data = restored; return this.data; });
+  }
   saveContact(input) {
     const phone = normalizePhone(input.phone);
     const name = String(input.name ?? '').trim();

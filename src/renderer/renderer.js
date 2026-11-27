@@ -64,12 +64,8 @@ function renderMessages(container, messages) {
     who.append(create('strong', '', message.name || formatPhone(message.phone)), create('small', '', formatPhone(message.phone)));
     header.append(who, create('span', `badge ${message.status}`, labels[message.status] || 'Unconfirmed'));
     item.append(header, create('p', 'message-body', message.text), create('div', 'history-item-footer', `${new Date(message.createdAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })} · From ${message.senderId}`));
-    if (message.status === 'unknown' || message.status === 'sending') item.append(create('p', 'history-warning', 'Delivery is unconfirmed. Check the QuickSend dashboard before sending again.'));
-    if (message.status === 'accepted') item.append(create('div', 'history-item-footer', 'Accepted by QuickSend · Phone delivery is not confirmed'));
-    if (message.detail) {
-      const details = create('details');
-      details.append(create('summary', '', 'Gateway response'), create('pre', '', message.detail)); item.append(details);
-    }
+    if (message.status === 'unknown' || message.status === 'sending') item.append(create('p', 'history-warning', 'Delivery is unconfirmed. Check your account dashboard before sending again.'));
+    if (message.status === 'accepted') item.append(create('div', 'history-item-footer', 'Message was accepted · Phone delivery is not confirmed'));
     container.append(item);
   }
 }
@@ -88,7 +84,7 @@ function updateSettings() {
 }
 function updateSendButton() {
   $('send-button').disabled = busy || !$('message').value.trim() || !!window.phoneValidation.phoneError($('contact-phone').value);
-  $('send-button').textContent = busy ? 'Sending…' : 'Send message ↗';
+  $('send-button').textContent = busy ? (backupInProgress ? 'Please wait…' : 'Sending…') : 'Send message ↗';
 }
 function validatePhone(warning = '') {
   const error = window.phoneValidation.phoneError($('contact-phone').value);
@@ -173,12 +169,12 @@ async function selectContact(id) {
 function openSettings() {
   $('settings-email').value = state.settings.email || 'ekrainglobal@gmail.com';
   $('settings-key').value = '';
-  $('key-help').textContent = state.settings.configured ? 'A key is saved. Leave this blank to keep it, or paste a replacement.' : 'Find this in QuickSend → API Details.';
+  $('key-help').textContent = state.settings.configured ? 'A key is saved. Leave this blank to keep it, or paste a replacement.' : 'Find this in your account dashboard → API Details.';
   $('settings-error').hidden = true; $('settings-dialog').showModal();
 }
 function setBusy(value) {
   busy = value;
-  for (const id of ['contact-name', 'contact-phone', 'message', 'new-contact', 'all-history', 'open-settings', 'setup-button']) $(id).disabled = value;
+  for (const id of ['contact-name', 'contact-phone', 'message', 'new-contact', 'all-history', 'open-settings', 'setup-button', 'export-history', 'import-history']) $(id).disabled = value;
   renderContacts(); updateSendButton();
 }
 async function prepareSend() {
@@ -191,7 +187,7 @@ async function prepareSend() {
   messageStats = await window.ekrain.messageInfo($('message').value);
   $('confirm-recipient').textContent = `${contact.name || 'Recipient'} · ${formatPhone(contact.phone)}`;
   $('confirm-message').textContent = $('message').value;
-  $('confirm-meta').textContent = `From Ekrain · ${messageStats.parts} estimated SMS ${messageStats.parts === 1 ? 'part' : 'parts'} · ${messageStats.encoding}. QuickSend charges apply. Accepted does not confirm delivery to the phone.`;
+  $('confirm-meta').textContent = `From Ekrain · ${messageStats.parts} estimated SMS ${messageStats.parts === 1 ? 'part' : 'parts'} · ${messageStats.encoding}. SMS charges apply. Accepted does not confirm delivery to the phone.`;
   $('confirm-dialog').returnValue = ''; $('confirm-dialog').showModal();
 }
 async function sendConfirmed() {
@@ -200,9 +196,9 @@ async function sendConfirmed() {
   try {
     const result = await window.ekrain.send({ contactId: selectedId, text: $('message').value });
     state = await window.ekrain.load();
-    if (result.status === 'accepted') { $('message').value = ''; toast('Message accepted by QuickSend.'); }
-    else if (result.status === 'failed') toast('QuickSend rejected this request. See the gateway response in history.', true);
-    else toast('The result is unconfirmed. Check QuickSend before sending again.', true);
+    if (result.status === 'accepted') { $('message').value = ''; toast('Message was accepted.'); }
+    else if (result.status === 'failed') toast('The message request failed. Check your account balance and settings before trying again.', true);
+    else toast('The result is unconfirmed. Check your account dashboard before sending again.', true);
     savedSignature = JSON.stringify(currentInput());
     renderHistory(); await updateMessageCount();
   } catch (error) {
@@ -253,9 +249,60 @@ $('all-history').addEventListener('click', async () => {
   if (!(await flushEditor())) return;
   $('compose-view').hidden = true; $('history-view').hidden = false; $('page-label').textContent = 'Message history'; renderHistory();
 });
-$('export-history').addEventListener('click', async () => {
-  try { if (await window.ekrain.exportHistory()) toast('Backup exported. It includes contacts and messages, without your API key.'); }
-  catch (error) { toast(error.message, true); }
+let backupMode = 'export';
+let backupInProgress = false;
+async function openBackup(mode) {
+  if (busy || !(await flushEditor())) return;
+  backupMode = mode;
+  const exporting = mode === 'export';
+  $('backup-form').reset();
+  $('backup-title').textContent = exporting ? 'Download encrypted backup' : 'Restore encrypted backup';
+  $('backup-description').textContent = exporting
+    ? 'Save contacts, drafts, message history, and original timestamps in a password-protected CSV file. Keep the password somewhere safe: it cannot be recovered. Save the file outside this computer before a reset.'
+    : 'Enter the password used when downloading your backup, then choose its CSV file. After verification, you will be asked before replacing current contacts, drafts, and history. No messages will be sent.';
+  $('backup-password').autocomplete = exporting ? 'new-password' : 'current-password';
+  $('backup-confirm-label').hidden = !exporting;
+  $('backup-confirm').required = exporting;
+  $('backup-submit').textContent = exporting ? 'Download CSV ↓' : 'Choose CSV ↑';
+  $('backup-error').hidden = true;
+  $('backup-dialog').showModal();
+  $('backup-password').focus();
+}
+$('export-history').addEventListener('click', () => openBackup('export'));
+$('import-history').addEventListener('click', () => openBackup('import'));
+$('close-backup').addEventListener('click', () => { if (!backupInProgress) $('backup-dialog').close(); });
+$('backup-dialog').addEventListener('cancel', event => { if (backupInProgress) event.preventDefault(); });
+$('backup-dialog').addEventListener('close', () => $('backup-form').reset());
+$('backup-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  if (backupInProgress || busy) return;
+  const password = $('backup-password').value;
+  $('backup-error').hidden = true;
+  if (backupMode === 'export' && password !== $('backup-confirm').value) {
+    $('backup-error').textContent = 'The passwords do not match.'; $('backup-error').hidden = false; return;
+  }
+  backupInProgress = true; setBusy(true);
+  for (const id of ['backup-submit', 'close-backup', 'backup-password', 'backup-confirm']) $(id).disabled = true;
+  try {
+    const result = backupMode === 'export' ? await window.ekrain.exportHistory({ password }) : await window.ekrain.importHistory({ password });
+    if (!result) return;
+    if (backupMode === 'import') {
+      state = await window.ekrain.load();
+      selectedId = null;
+      $('contact-name').value = ''; $('contact-phone').value = ''; $('message').value = '';
+      lastPhoneDigits = ''; savedSignature = JSON.stringify(currentInput());
+      $('search').value = ''; $('history-search').value = ''; $('history-filter').value = 'all';
+      $('contact-error').hidden = true;
+      updateSettings(); renderHistory(); await updateMessageCount();
+      toast(`Restored ${result.contacts} contacts and ${result.messages} message records with original timestamps.`);
+    } else toast('Encrypted backup downloaded. Keep the file and password safe. Your API key is not included.');
+    $('backup-dialog').close();
+  } catch (error) { $('backup-error').textContent = error.message; $('backup-error').hidden = false; }
+  finally {
+    backupInProgress = false; setBusy(false);
+    for (const id of ['backup-submit', 'close-backup', 'backup-password', 'backup-confirm']) $(id).disabled = false;
+    $('backup-password').value = ''; $('backup-confirm').value = '';
+  }
 });
 $('settings-form').addEventListener('submit', async event => {
   event.preventDefault(); $('save-settings').disabled = true;
