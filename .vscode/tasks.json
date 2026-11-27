@@ -1,0 +1,9 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    { "label": "Run Ekrain SMS service", "type": "shell", "command": "npm", "args": ["start"], "isBackground": true, "problemMatcher": [] },
+    { "label": "Test Ekrain SMS service", "type": "shell", "command": "npm", "args": ["test"], "group": "test", "problemMatcher": [] },
+    { "label": "Build macOS installers", "type": "shell", "command": "npm", "args": ["run", "build:mac", "--", "--publish", "never"], "group": "build", "problemMatcher": [] },
+    { "label": "Build Windows installer", "type": "shell", "command": "npm", "args": ["run", "build:win", "--", "--publish", "never"], "group": "build", "problemMatcher": [] }
+  ]
+}

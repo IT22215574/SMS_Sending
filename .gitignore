@@ -1,0 +1,7 @@
+node_modules/
+release/
+.DS_Store
+.test-data/
+test-results/
+.local-*
+*.log

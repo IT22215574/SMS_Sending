@@ -1,0 +1,127 @@
+const { _electron: electron } = require('playwright');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const root = path.resolve(__dirname, '..');
+const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ekrain-desktop-'));
+let app;
+let page;
+async function launch() {
+  app = await electron.launch({ args: [root], env: { ...process.env, EKRAIN_TEST_DATA: directory } });
+  page = await app.firstWindow();
+  await page.waitForSelector('#contact-count');
+  await page.waitForFunction(() => document.querySelector('#message-count').textContent.includes('estimate'));
+}
+async function run() {
+  await launch();
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  assert.equal(await page.title(), 'Ekrain SMS service');
+  await page.fill('#contact-name', 'User one');
+  await page.fill('#message', 'Validation check');
+  await page.fill('#contact-phone', '077123456');
+  assert.ok((await page.textContent('#contact-error')).includes('exactly 10 digits'));
+  assert.ok(await page.isDisabled('#send-button'));
+  assert.equal(await page.textContent('#contact-count'), '0');
+  await page.locator('#contact-phone').pressSequentially('a+- ');
+  assert.equal(await page.inputValue('#contact-phone'), '077123456');
+  assert.ok((await page.textContent('#contact-error')).includes('exactly 10 digits'));
+  const pasteBlocked = await page.locator('#contact-phone').evaluate(input => {
+    const clipboardData = new DataTransfer();
+    clipboardData.setData('text', '0771234567x');
+    const event = new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true });
+    input.dispatchEvent(event);
+    return event.defaultPrevented;
+  });
+  assert.equal(pasteBlocked, true);
+  assert.equal(await page.inputValue('#contact-phone'), '077123456');
+  await page.fill('#contact-phone', '07712345678');
+  assert.equal(await page.inputValue('#contact-phone'), '07712345678');
+  assert.ok((await page.textContent('#contact-error')).includes('exactly 10 digits'));
+  assert.ok(await page.isDisabled('#send-button'));
+  await page.fill('#contact-phone', '0111234567');
+  assert.ok((await page.textContent('#contact-error')).includes('start with 07'));
+  assert.ok(await page.isDisabled('#send-button'));
+  await page.fill('#contact-phone', '0771234567');
+  await page.waitForFunction(() => document.querySelector('#save-status').textContent.includes('All changes saved'));
+  assert.equal(await page.textContent('#contact-count'), '1');
+  await page.fill('#message', 'ආයුබෝවන්! Your order is ready.');
+  await page.waitForFunction(() => document.querySelector('#encoding').textContent === 'Unicode');
+  await page.waitForFunction(() => document.querySelector('#save-status').textContent.includes('All changes saved'));
+  await page.fill('#contact-name', 'User one updated');
+  await page.fill('#contact-phone', '0711234567');
+  await page.waitForFunction(() => document.querySelector('.contact-copy strong').textContent === 'User one updated');
+  await page.click('#new-contact');
+  await page.fill('#contact-name', 'User two');
+  await page.fill('#contact-phone', '0761234567');
+  await page.waitForFunction(() => document.querySelector('#contact-count').textContent === '2');
+  await page.fill('#search', 'updated');
+  assert.equal(await page.locator('.contact-item').count(), 1);
+  await page.click('.contact-item');
+  assert.equal(await page.inputValue('#contact-phone'), '0711234567');
+  assert.equal(await page.inputValue('#message'), 'ආයුබෝවන්! Your order is ready.');
+  await page.fill('#search', '+9476');
+  assert.equal(await page.locator('.contact-item').count(), 1);
+  await page.fill('#search', '');
+  await page.click('#send-button');
+  assert.ok(await page.locator('#settings-dialog').isVisible());
+  await page.fill('#settings-key', 'desktop-test-key-never-real');
+  await page.click('#save-settings');
+  await page.waitForFunction(() => !document.querySelector('#settings-dialog').open);
+  const settingsFile = fs.readFileSync(path.join(directory, 'credentials.json'), 'utf8');
+  assert.ok(!settingsFile.includes('desktop-test-key-never-real'));
+  // Replace the main-process transport. No QuickSend request or real SMS occurs.
+  await app.evaluate(() => {
+    globalThis.__smsCalls = [];
+    globalThis.fetch = async (url, options) => {
+      globalThis.__smsCalls.push({ url, payload: JSON.parse(options.body) });
+      return new Response(JSON.stringify({ status: 'success', id: 'fake-message-1' }), { status: 200 });
+    };
+  });
+  await page.click('#send-button');
+  await page.waitForSelector('#confirm-dialog[open]');
+  assert.ok((await page.textContent('#confirm-recipient')).includes('071 123 4567'));
+  await page.click('#confirm-dialog button[value="send"]');
+  await page.waitForSelector('#message-list .badge.accepted');
+  assert.equal(await page.inputValue('#message'), '');
+  assert.equal(await app.evaluate(() => globalThis.__smsCalls.length), 1);
+  assert.equal((await app.evaluate(() => globalThis.__smsCalls[0].payload)).senderID, 'Ekrain');
+  await page.fill('#contact-name', 'Renamed later');
+  await page.waitForFunction(() => document.querySelector('.contact-item.selected strong').textContent === 'Renamed later');
+  assert.equal(await page.textContent('#message-list .history-item-header strong'), 'User one updated');
+  await page.fill('#message', 'Keep this draft for tomorrow.');
+  await page.waitForFunction(() => document.querySelector('#save-status').textContent.includes('All changes saved'));
+  await page.click('#all-history');
+  await page.fill('#history-search', 'ආයුබෝවන්');
+  assert.equal(await page.locator('#all-message-list .history-item').count(), 1);
+  await page.selectOption('#history-filter', 'failed');
+  assert.equal(await page.locator('#all-message-list .history-item').count(), 0);
+  await page.selectOption('#history-filter', 'all');
+  await page.click('.contact-item.selected');
+  fs.mkdirSync(path.join(root, 'test-results'), { recursive: true });
+  await page.screenshot({ path: path.join(root, 'test-results/desktop.png') });
+  assert.deepEqual(errors, []);
+  await app.close(); app = null;
+  await launch();
+  assert.equal(await page.textContent('#contact-count'), '2');
+  await page.fill('#search', 'Renamed later');
+  await page.click('.contact-item');
+  assert.equal(await page.inputValue('#message'), 'Keep this draft for tomorrow.');
+  assert.equal(await page.locator('#message-list .badge.accepted').count(), 1);
+  // Rejection leaves the draft and records the failed attempt.
+  await app.evaluate(() => { globalThis.fetch = async () => new Response(JSON.stringify({ success: false, message: 'Insufficient balance' }), { status: 200 }); });
+  await page.click('#send-button'); await page.click('#confirm-dialog button[value="send"]');
+  await page.waitForSelector('#message-list .badge.failed');
+  assert.equal(await page.inputValue('#message'), 'Keep this draft for tomorrow.');
+  // A network failure must not be presented as failed or sent.
+  await app.evaluate(() => { globalThis.fetch = async () => { throw new Error('offline'); }; });
+  await page.click('#send-button'); await page.click('#confirm-dialog button[value="send"]');
+  await page.waitForSelector('#message-list .badge.unknown');
+  assert.equal(await page.locator('#message-list .history-item').count(), 3);
+  console.log('Desktop checks passed: renamed app, digits-only input/paste, 10-digit warnings, invalid-send blocking, contact autosave/edit/search, Unicode, encrypted settings, confirmation, send outcomes, history and restart persistence. No real SMS sent.');
+}
+run().catch(error => { console.error(error); process.exitCode = 1; }).finally(async () => {
+  if (app) await app.close();
+  fs.rmSync(directory, { recursive: true, force: true });
+});

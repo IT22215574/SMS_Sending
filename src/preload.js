@@ -1,0 +1,15 @@
+const { contextBridge, ipcRenderer } = require('electron');
+const invoke = async (channel, input) => {
+  const result = await ipcRenderer.invoke(channel, input);
+  if (!result.ok) throw new Error(result.error);
+  return result.value;
+};
+contextBridge.exposeInMainWorld('ekrain', {
+  load: () => invoke('workspace:load'),
+  saveContact: input => invoke('contact:save', input),
+  saveDraft: input => invoke('draft:save', input),
+  messageInfo: text => invoke('message:info', text),
+  saveSettings: input => invoke('settings:save', input),
+  send: input => invoke('message:send', input),
+  exportHistory: () => invoke('history:export')
+});

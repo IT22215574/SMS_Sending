@@ -1,0 +1,36 @@
+{
+  "name": "ekrain-sms",
+  "version": "1.0.1",
+  "description": "Ekrain SMS service — outgoing SMS powered by QuickSend",
+  "author": "Ekrain",
+  "private": true,
+  "main": "src/main.js",
+  "scripts": {
+    "icon": "node scripts/create-icon.cjs",
+    "start": "electron .",
+    "test": "node --test test/*.test.js",
+    "test:desktop": "node test/desktop.cjs",
+    "test:packaged": "node test/packaged.cjs",
+    "pack": "electron-builder --dir",
+    "build:mac": "electron-builder --mac dmg zip --arm64 --x64",
+    "build:win": "electron-builder --win nsis --x64 --ia32"
+  },
+  "devDependencies": {
+    "electron": "43.8.13",
+    "electron-builder": "26.18.0",
+    "playwright": "1.58.2"
+  },
+  "overrides": { "minimatch@>=7 <11.0.1": "^11.0.9" },
+  "build": {
+    "appId": "lk.ekrain.sms",
+    "productName": "Ekrain SMS service",
+    "icon": "build/icon.png",
+    "asar": true,
+    "directories": { "output": "release" },
+    "files": ["src/**/*", "package.json"],
+    "mac": { "category": "public.app-category.business", "minimumSystemVersion": "12.0", "hardenedRuntime": true, "identity": "-" },
+    "win": { "target": "nsis" },
+    "nsis": { "oneClick": false, "perMachine": false, "allowToChangeInstallationDirectory": true, "createDesktopShortcut": true },
+    "artifactName": "Ekrain-SMS-service-${version}-${os}-${arch}.${ext}"
+  }
+}
