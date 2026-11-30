@@ -69,4 +69,17 @@ async function decryptBackup(csv, password) {
   try { return validateWorkspace(JSON.parse(plain.toString('utf8')).workspace); }
   finally { plain.fill(0); }
 }
-module.exports = { encryptBackup, decryptBackup, validateWorkspace, validatePassword, MAX_BACKUP_BYTES };
+function serializeBackup(workspace) {
+  const result = JSON.stringify({ format: 'ekrain-backup', version: 1, exportedAt: new Date().toISOString(), workspace: validateWorkspace(workspace) }, null, 2);
+  if (Buffer.byteLength(result) > MAX_BACKUP_BYTES) throw new Error('This workspace exceeds the 50 MB backup limit.');
+  return result;
+}
+function parseBackup(text) {
+  if (typeof text !== 'string' || Buffer.byteLength(text) > MAX_BACKUP_BYTES) throw new Error('The backup exceeds the 50 MB limit.');
+  if (text.startsWith(HEADER)) throw new Error('This is an older encrypted backup. Restore it in the previous app version with its original password, then download a new password-free backup.');
+  let data;
+  try { data = JSON.parse(text); } catch { throw new Error('Choose a valid Ekrain JSON backup.'); }
+  if (data?.format !== 'ekrain-backup' || data.version !== 1) throw new Error('Unsupported backup format or version.');
+  return validateWorkspace(data.workspace);
+}
+module.exports = { serializeBackup, parseBackup, encryptBackup, decryptBackup, validateWorkspace, validatePassword, MAX_BACKUP_BYTES };

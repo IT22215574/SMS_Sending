@@ -119,6 +119,57 @@ async function run() {
   await page.click('#send-button'); await page.click('#confirm-dialog button[value="send"]');
   await page.waitForSelector('#message-list .badge.unknown');
   assert.equal(await page.locator('#message-list .history-item').count(), 3);
+  // Bulk sending uses mocked transport and produces one history row per recipient.
+  await app.evaluate(() => { globalThis.fetch = async () => new Response(JSON.stringify({ success: true }), { status: 200 }); });
+  await page.click('#open-bulk');
+  await page.click('#bulk-select');
+  await page.fill('#bulk-message', 'Bulk test');
+  await page.click('#bulk-send');
+  assert.ok((await page.textContent('#confirm-recipient')).includes('2 contacts'));
+  await page.click('#confirm-dialog button[value="send"]');
+  await page.waitForFunction(() => document.querySelector('#bulk-progress').textContent.includes('2 accepted'));
+  await page.waitForFunction(() => !document.querySelector('#all-history').disabled);
+  // Exercise native dialogs with deterministic temporary paths.
+  const backupPath = path.join(directory, 'backup.json');
+  await app.evaluate(({ dialog }, file) => { dialog.showSaveDialog = async () => ({ canceled: false, filePath: file }); }, backupPath);
+  await page.click('#all-history');
+  await page.click('#export-history');
+  await page.waitForFunction(() => !document.querySelector('#export-history').disabled);
+  assert.equal(JSON.parse(fs.readFileSync(backupPath)).workspace.messages.length, 5);
+  assert.equal(await page.locator('#backup-password').count(), 0);
+  await app.evaluate(({ dialog }, file) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [file] }); dialog.showMessageBox = async () => ({ response: 1 }); }, backupPath);
+  await page.click('#import-history');
+  await page.waitForFunction(() => document.querySelector('#toast').textContent.includes('Restored 2 contacts and 5 messages'));
+  const csvPath = path.join(directory, 'contacts.csv');
+  fs.writeFileSync(csvPath, 'name,phone\nImported,0771234567\nUpdated,0711234567');
+  await app.evaluate(({ dialog }, file) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [file] }); }, csvPath);
+  await page.click('#import-contacts');
+  await page.waitForFunction(() => document.querySelector('#toast').textContent.includes('Added 1 contacts and updated 1 names'));
+  assert.equal(await page.textContent('#contact-count'), '3');
+  const excelPath = path.join(directory, 'contacts.xlsx');
+  await app.evaluate(({ dialog }, file) => { dialog.showSaveDialog = async () => ({ canceled: false, filePath: file }); }, excelPath);
+  await page.selectOption('#contacts-format', 'xlsx');
+  await page.click('#export-contacts');
+  await page.waitForFunction(() => !document.querySelector('#export-contacts').disabled);
+  const { readContacts } = require('../src/contacts');
+  assert.equal((await readContacts(fs.readFileSync(excelPath), 'xlsx')).length, 3);
+  // Cancellation completes the in-flight request and never starts the next recipient.
+  await app.evaluate(() => {
+    globalThis.__bulkCalls = 0;
+    globalThis.fetch = async () => { globalThis.__bulkCalls++; await new Promise(resolve => { globalThis.__finishBulk = resolve; }); return new Response(JSON.stringify({ success: false }), { status: 200 }); };
+  });
+  await page.click('#open-bulk'); await page.click('#bulk-select');
+  await page.click('#bulk-send'); await page.click('#confirm-dialog button[value="send"]');
+  await page.waitForFunction(() => !document.querySelector('#bulk-stop').hidden);
+  await app.evaluate(async () => { while (!globalThis.__finishBulk) await new Promise(resolve => setTimeout(resolve, 10)); });
+  await page.click('#bulk-stop');
+  // Await the stop IPC before releasing the mocked request.
+  await page.evaluate(() => window.ekrain.stopBulk());
+  await app.evaluate(() => globalThis.__finishBulk());
+  await page.waitForFunction(() => document.querySelector('#bulk-progress').textContent.includes('2 not sent'));
+  assert.ok((await page.textContent('#bulk-progress')).includes('1 failed'));
+  assert.equal(await app.evaluate(() => globalThis.__bulkCalls), 1);
+  assert.deepEqual(errors, []);
   console.log('Desktop checks passed: renamed app, digits-only input/paste, 10-digit warnings, invalid-send blocking, contact autosave/edit/search, Unicode, encrypted settings, confirmation, send outcomes, history and restart persistence. No real SMS sent.');
 }
 run().catch(error => { console.error(error); process.exitCode = 1; }).finally(async () => {

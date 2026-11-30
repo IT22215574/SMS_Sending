@@ -5,7 +5,8 @@ const path = require('node:path');
 const { Store } = require('./store');
 const { sendSms } = require('./gateway');
 const { messageInfo } = require('./domain');
-const { encryptBackup, decryptBackup, validatePassword, MAX_BACKUP_BYTES } = require('./backup');
+const { serializeBackup, parseBackup, MAX_BACKUP_BYTES } = require('./backup');
+const { readContacts, writeContacts } = require('./contacts');
 const { randomUUID } = require('node:crypto');
 
 if (!app.isPackaged && process.env.EKRAIN_TEST_DATA) app.setPath('userData', process.env.EKRAIN_TEST_DATA);
@@ -41,7 +42,7 @@ function createWindow() {
   win.webContents.session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
   win.on('close', event => {
     if (backingUp) { event.preventDefault(); return; }
-    if (sending) { event.preventDefault(); dialog.showMessageBoxSync(win, { type: 'info', message: 'Please wait for the SMS request to finish.', detail: 'This takes up to 30 seconds. Its result will be saved to history.' }); }
+    if (sending) { event.preventDefault(); dialog.showMessageBoxSync(win, { type: 'info', message: 'Please wait for sending to finish.', detail: 'Each request takes up to 30 seconds. You can stop a bulk send after its current request.' }); }
   });
   win.on('closed', () => { win = null; });
   win.loadFile(path.join(__dirname, 'renderer/index.html'));
@@ -87,13 +88,12 @@ if (gotLock) app.whenReady().then(() => {
   register('history:export', async input => {
     requireWorkspaceIdle();
     if (sending) throw new Error('Wait for the message to finish before downloading a backup.');
-    validatePassword(input?.password);
     backingUp = true;
     let temporary;
     try {
-      const result = await dialog.showSaveDialog(win, { title: 'Download encrypted backup', defaultPath: `Ekrain-backup-${new Date().toISOString().slice(0, 10)}.csv`, filters: [{ name: 'Encrypted CSV backup', extensions: ['csv'] }] });
+      const result = await dialog.showSaveDialog(win, { title: 'Download backup', defaultPath: `Ekrain-backup-${new Date().toISOString().slice(0, 10)}.json`, filters: [{ name: 'SMS backup', extensions: ['json'] }] });
       if (result.canceled) return false;
-      const encrypted = await encryptBackup(store.snapshot(), input.password);
+      const encrypted = serializeBackup(store.snapshot());
       temporary = `${result.filePath}.${randomUUID()}.tmp`;
       fs.writeFileSync(temporary, encrypted, { mode: 0o600, flag: 'wx' });
       fs.renameSync(temporary, result.filePath);
@@ -106,14 +106,13 @@ if (gotLock) app.whenReady().then(() => {
   register('history:import', async input => {
     requireWorkspaceIdle();
     if (sending) throw new Error('Wait for the message to finish before restoring a backup.');
-    validatePassword(input?.password);
     backingUp = true;
     try {
-      const result = await dialog.showOpenDialog(win, { title: 'Restore encrypted backup', properties: ['openFile'], filters: [{ name: 'Encrypted CSV backup', extensions: ['csv'] }] });
+      const result = await dialog.showOpenDialog(win, { title: 'Restore backup', properties: ['openFile'], filters: [{ name: 'SMS backup', extensions: ['json', 'csv'] }] });
       if (result.canceled || !result.filePaths.length) return false;
       const file = result.filePaths[0];
       if (fs.statSync(file).size > MAX_BACKUP_BYTES) throw new Error('The backup is too large. The limit is 50 MB.');
-      const restored = await decryptBackup(fs.readFileSync(file, 'utf8'), input.password);
+      const restored = parseBackup(fs.readFileSync(file, 'utf8'));
       const current = store.snapshot();
       const confirmation = await dialog.showMessageBox(win, {
         type: 'warning', title: 'Replace contacts and history?', message: `Restore ${restored.contacts.length} contacts and ${restored.messages.length} message records?`,
@@ -123,6 +122,60 @@ if (gotLock) app.whenReady().then(() => {
       if (confirmation.response !== 1) return false;
       store.restore(restored);
       return { contacts: restored.contacts.length, messages: restored.messages.length };
+    } finally { backingUp = false; }
+  });
+  let stopBulk = false;
+  register('bulk:stop', () => { stopBulk = true; });
+  register('bulk:send', async input => {
+    requireWorkspaceIdle();
+    if (sending) throw new Error('Sending is already in progress.');
+    const ids = input?.contactIds;
+    if (!Array.isArray(ids) || !ids.length || ids.length > 10000 || new Set(ids).size !== ids.length || ids.some(id => !store.data.contacts.some(c => c.id === id))) throw new Error('Select between 1 and 10,000 distinct saved contacts.');
+    if (typeof input.text !== 'string' || !input.text.trim() || input.text.length > 2000) throw new Error('Enter a message between 1 and 2,000 characters.');
+    const credentials = readCredentials();
+    if (!credentials.apiKey) throw new Error('Add your API key in settings before sending.');
+    sending = true; stopBulk = false;
+    const counts = { accepted: 0, failed: 0, unknown: 0, total: ids.length, completed: 0 };
+    try {
+      for (const id of ids) {
+        if (stopBulk) break;
+        const message = store.beginMessage(id, input.text);
+        const result = await sendSms(credentials, message);
+        store.finishMessage(message.id, result);
+        counts[result.status]++; counts.completed++;
+        win?.webContents.send('bulk:progress', counts);
+      }
+      return { ...counts, remaining: counts.total - counts.completed };
+    } finally { sending = false; }
+  });
+  register('contacts:export', async input => {
+    requireWorkspaceIdle();
+    const format = input?.format;
+    if (!['csv', 'xlsx'].includes(format)) throw new Error('Choose CSV or Excel.');
+    backingUp = true;
+    let temporary;
+    try {
+      const result = await dialog.showSaveDialog(win, { title: 'Download names and phone numbers', defaultPath: `Ekrain-contacts.${format}`, filters: [{ name: 'Contacts', extensions: [format] }] });
+      if (result.canceled) return false;
+      const data = await writeContacts(input.template ? [] : store.snapshot().contacts, format);
+      temporary = `${result.filePath}.${randomUUID()}.tmp`;
+      fs.writeFileSync(temporary, data, { mode: 0o600, flag: 'wx' }); fs.renameSync(temporary, result.filePath);
+      return true;
+    } finally { if (temporary && fs.existsSync(temporary)) fs.unlinkSync(temporary); backingUp = false; }
+  });
+  register('contacts:import', async () => {
+    requireWorkspaceIdle();
+    if (sending) throw new Error('Wait for sending to finish before importing contacts.');
+    backingUp = true;
+    try {
+      const result = await dialog.showOpenDialog(win, { title: 'Upload contacts', properties: ['openFile'], filters: [{ name: 'CSV or Excel contacts', extensions: ['csv', 'xlsx'] }] });
+      if (result.canceled || !result.filePaths.length) return false;
+      const file = result.filePaths[0];
+      if (fs.statSync(file).size > 10 * 1024 * 1024) throw new Error('Contact files must be 10 MB or smaller.');
+      const contacts = await readContacts(fs.readFileSync(file), path.extname(file).slice(1).toLowerCase());
+      const updated = contacts.filter(c => store.data.contacts.some(existing => existing.phone === c.phone)).length;
+      const answer = await dialog.showMessageBox(win, { type: 'question', title: 'Import contacts?', message: `Add ${contacts.length - updated} contacts and update ${updated} existing names?`, detail: 'Contacts are matched by phone number. Existing drafts and message history are preserved. No SMS will be sent.', buttons: ['Cancel', 'Import contacts'], defaultId: 0, cancelId: 0 });
+      return answer.response === 1 ? store.importContacts(contacts) : false;
     } finally { backingUp = false; }
   });
   createWindow();

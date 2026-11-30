@@ -144,3 +144,12 @@ dialog small { font-size: 10px; display: block; margin-top: 9px; color: #8a98ad;
 .toast.error { background: #a4574e; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0; }
 @media(max-width: 1040px) { .sidebar { width: 255px; } .main-scroll { padding: 28px 25px 0; } .topbar { padding: 0 25px; } .recipient-fields { gap: 15px; } .optional { display: none; } h1 { font-size: 25px; } .language-note { font-size: 8px; } }
+
+.contacts-transfer { padding: 24px; margin-bottom: 20px; }
+.contacts-transfer p { line-height: 1.6; color: #617087; }
+.backup-actions { flex-wrap: wrap; align-items: center; gap: 12px; }
+.bulk-contacts { max-height: 280px; overflow-y: auto; }
+.bulk-contact { display: flex; flex-direction: row; align-items: center; gap: 12px; padding: 10px 0; }
+.bulk-contact input { width: 18px; height: 18px; margin: 0; }
+#bulk-message { width: 100%; min-height: 160px; margin-top: 12px; }
+#confirm-recipient { max-height: 160px; overflow-y: auto; }

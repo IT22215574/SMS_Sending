@@ -20,17 +20,40 @@
     "electron-builder": "26.18.0",
     "playwright": "1.58.2"
   },
-  "overrides": { "minimatch@>=7 <11.0.1": "^11.0.9" },
+  "overrides": {
+    "exceljs": { "uuid": "^11.1.1" },
+    "minimatch@>=7 <11.0.1": "^11.0.9"
+  },
   "build": {
     "appId": "lk.ekrain.sms",
     "productName": "Ekrain SMS service",
     "icon": "build/icon.png",
     "asar": true,
-    "directories": { "output": "release" },
-    "files": ["src/**/*", "package.json"],
-    "mac": { "category": "public.app-category.business", "minimumSystemVersion": "12.0", "hardenedRuntime": true, "identity": "-" },
-    "win": { "target": "nsis" },
-    "nsis": { "oneClick": false, "perMachine": false, "allowToChangeInstallationDirectory": true, "createDesktopShortcut": true },
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "src/**/*",
+      "package.json"
+    ],
+    "mac": {
+      "category": "public.app-category.business",
+      "minimumSystemVersion": "12.0",
+      "hardenedRuntime": true,
+      "identity": "-"
+    },
+    "win": {
+      "target": "nsis"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true
+    },
     "artifactName": "Ekrain-SMS-service-${version}-${os}-${arch}.${ext}"
+  },
+  "dependencies": {
+    "exceljs": "^4.4.0"
   }
 }

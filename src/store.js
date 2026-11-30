@@ -63,6 +63,19 @@ class Store {
       return contact;
     });
   }
+  importContacts(rows) {
+    const contacts = require('./contacts').validateContacts(rows);
+    return this.transaction(() => {
+      let added = 0, updated = 0;
+      const now = new Date().toISOString();
+      for (const input of contacts) {
+        const existing = this.data.contacts.find(c => c.phone === input.phone);
+        if (existing) { existing.name = input.name; existing.updatedAt = now; updated++; }
+        else { this.data.contacts.push({ ...input, id: randomUUID(), draft: '', createdAt: now, updatedAt: now }); added++; }
+      }
+      return { added, updated };
+    });
+  }
   beginMessage(contactId, text) {
     if (typeof text !== 'string' || !text.trim() || text.length > 2000) throw new Error('Enter a message between 1 and 2,000 characters.');
     return this.transaction(() => {

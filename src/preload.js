@@ -11,6 +11,11 @@ contextBridge.exposeInMainWorld('ekrain', {
   messageInfo: text => invoke('message:info', text),
   saveSettings: input => invoke('settings:save', input),
   send: input => invoke('message:send', input),
+  sendBulk: input => invoke('bulk:send', input),
+  stopBulk: () => invoke('bulk:stop'),
+  onBulkProgress: callback => { ipcRenderer.on('bulk:progress', (_event, value) => callback(value)); },
+  exportContacts: input => invoke('contacts:export', input),
+  importContacts: () => invoke('contacts:import'),
   exportHistory: input => invoke('history:export', input),
   importHistory: input => invoke('history:import', input)
 });
