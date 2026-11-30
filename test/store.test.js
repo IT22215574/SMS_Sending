@@ -33,6 +33,7 @@ test('duplicate phone numbers and invalid edits are rejected without damaging da
   const one = store.saveContact({ name: 'One', phone: '0771234567' });
   const two = store.saveContact({ name: 'Two', phone: '0711234567' });
   assert.throws(() => store.saveContact({ name: 'Duplicate', phone: '0771234567' }), /already belongs/);
+  assert.throws(() => store.saveContact({ name: 'Duplicate international', phone: '+94 77 123 4567' }), /already belongs/);
   assert.throws(() => store.saveContact({ id: two.id, name: 'Duplicate', phone: one.phone }));
   assert.throws(() => store.saveContact({ id: one.id, phone: 'bad' }));
   assert.equal(store.snapshot().contacts[0].phone, one.phone);

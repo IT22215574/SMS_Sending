@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { Store } = require('../src/store');
-const { serializeBackup, parseBackup } = require('../src/backup');
+const { serializeBackup, parseBackup, encryptBackup, decryptBackup } = require('../src/backup');
 const { readContacts, writeContacts } = require('../src/contacts');
 function setup(t) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ekrain-transfer-'));
@@ -44,4 +44,31 @@ test('password-free backup restores timestamps and unfinished sends without rese
   assert.equal(store.data.contacts[0].draft, 'Draft');
   assert.throws(() => parseBackup(file.replace('0771234567', 'bad')));
   assert.throws(() => parseBackup('{broken'));
+});
+test('encrypted CSV preserves workspace and rejects wrong passwords or tampering', async t => {
+  const store = setup(t);
+  const contact = store.saveContact({ name: 'Private contact', phone: '0771234567' });
+  store.saveDraft(contact.id, 'Private draft සිංහල');
+  store.beginMessage(contact.id, 'Private message தமிழ்');
+  const before = store.snapshot();
+  const password = 'abcd';
+  const csv = await encryptBackup(before, password);
+  assert.ok(csv.startsWith('format,version,salt,iv,tag,payload\r\n'));
+  for (const secret of ['Private contact', '0771234567', 'Private draft', 'Private message', password]) assert.ok(!csv.includes(secret));
+  assert.notEqual(await encryptBackup(before, password), csv);
+  assert.deepEqual(await decryptBackup(csv, password), before);
+  await assert.rejects(decryptBackup(csv, 'incorrect-password'), /password is incorrect/);
+  await assert.rejects(encryptBackup(before, 'abc'), /4/);
+  for (const field of [2, 3, 4, 5]) {
+    const lines = csv.trimEnd().split('\r\n');
+    const fields = lines[1].split(',');
+    const bytes = Buffer.from(fields[field], 'base64'); bytes[0] ^= 1;
+    fields[field] = bytes.toString('base64');
+    await assert.rejects(decryptBackup(lines[0] + '\r\n' + fields.join(','), password));
+  }
+  assert.deepEqual(store.snapshot(), before);
+  store.restore(await decryptBackup(csv, password));
+  assert.equal(store.data.messages[0].status, 'unknown');
+  assert.equal(store.data.messages[0].createdAt, before.messages[0].createdAt);
+  assert.equal(store.data.contacts[0].draft, before.contacts[0].draft);
 });

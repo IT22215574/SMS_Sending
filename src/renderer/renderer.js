@@ -3,6 +3,7 @@ const $ = id => document.getElementById(id);
 let state = { contacts: [], messages: [], settings: {} };
 let selectedId = null;
 let busy = false;
+let editingContact = false;
 let timer, toastTimer;
 let saveQueue = Promise.resolve();
 let savedSignature = '';
@@ -28,6 +29,7 @@ function initials(name) { return name.trim().split(/\s+/).slice(0, 2).map(s => s
 function searchMatches(contact, query) {
   if (!query) return true;
   if (contact.name.toLowerCase().includes(query)) return true;
+  if (!/^[+0-9\s().-]+$/.test(query)) return false;
   const digits = query.replace(/[^\d]/g, '');
   return digits.length > 0 && [contact.phone, '94' + contact.phone.slice(1)].some(number => number.includes(digits));
 }
@@ -83,7 +85,7 @@ function updateSettings() {
   $('settings-dot').title = state.settings.configured ? 'Account configured' : 'Account setup needed';
 }
 function updateSendButton() {
-  $('send-button').disabled = busy || !$('message').value.trim() || !!window.phoneValidation.phoneError($('contact-phone').value);
+  $('send-button').disabled = busy || editingContact || !$('message').value.trim() || !!window.phoneValidation.phoneError($('contact-phone').value);
   $('send-button').textContent = busy ? (backupInProgress ? 'Please wait…' : 'Sending…') : 'Send message ↗';
 }
 function validatePhone(warning = '') {
@@ -106,9 +108,28 @@ async function updateMessageCount() {
 }
 function setSaveStatus(text, error = false) { $('save-status').textContent = text; $('save-status').classList.toggle('error', error); }
 function currentInput() { return { id: selectedId, name: $('contact-name').value, phone: $('contact-phone').value, text: $('message').value }; }
-async function persistEditor() {
+function updateContactControls() {
+  const locked = !!selectedId && !editingContact;
+  $('contact-name').readOnly = locked;
+  $('contact-phone').readOnly = locked;
+  $('create-contact').hidden = !!selectedId;
+  $('edit-contact').hidden = !selectedId || editingContact;
+  $('save-contact').hidden = !editingContact;
+  $('cancel-contact').hidden = !editingContact;
+  for (const id of ['create-contact', 'edit-contact', 'save-contact', 'cancel-contact']) $(id).disabled = busy;
+  updateSendButton();
+}
+async function persistEditor(explicit = false) {
   const input = currentInput();
   if (!input.id && !input.name.trim() && !input.phone.trim() && !input.text) return true;
+  if (editingContact && !explicit) {
+    setSaveStatus('Save or cancel contact changes first');
+    return false;
+  }
+  if (!input.id && !input.text.trim() && !explicit) {
+    setSaveStatus('Click Create contact to save without a message');
+    return false;
+  }
   const signature = JSON.stringify(input);
   if (!validatePhone()) return false;
   if (signature === savedSignature) return true;
@@ -120,6 +141,8 @@ async function persistEditor() {
     if (index >= 0) state.contacts[index] = contact; else state.contacts.push(contact);
     // Assign the generated id even if more keystrokes arrived during saving.
     selectedId = contact.id;
+    editingContact = false;
+    updateContactControls();
     await window.ekrain.saveDraft({ id: contact.id, text: input.text });
     const saved = state.contacts.find(c => c.id === contact.id);
     saved.draft = input.text;
@@ -135,15 +158,15 @@ async function persistEditor() {
     return false;
   }
 }
-function queueSave() {
-  saveQueue = saveQueue.then(persistEditor, persistEditor);
+function queueSave(explicit = false) {
+  saveQueue = saveQueue.then(() => persistEditor(explicit), () => persistEditor(explicit));
   return saveQueue;
 }
 function scheduleSave() {
   editingRevision++;
   setSaveStatus('Editing…');
   clearTimeout(timer);
-  timer = setTimeout(queueSave, 450);
+  if (!editingContact && (selectedId || $('message').value.trim())) timer = setTimeout(() => queueSave(), 450);
   updateSendButton();
 }
 async function flushEditor() { clearTimeout(timer); return queueSave(); }
@@ -158,12 +181,14 @@ async function selectContact(id) {
   $('message').value = contact?.draft || '';
   savedSignature = JSON.stringify(currentInput());
   $('compose-title').textContent = contact ? `A message for ${contact.name || formatPhone(contact.phone)}.` : 'Let’s send a message.';
-  $('compose-subtitle').textContent = contact ? 'Send your next message. Your contact details save as you type.' : 'Choose a contact or add someone new to get started.';
+  $('compose-subtitle').textContent = contact ? 'Send your next message. Click Edit to change contact details.' : 'Choose a contact or add someone new to get started.';
   $('page-label').textContent = contact ? 'Send SMS' : 'New message';
   $('compose-view').hidden = false; $('history-view').hidden = true;
+  window.dispatchEvent(new Event('workspace-navigation'));
   $('bulk-view').hidden = true;
   $('contact-error').hidden = true;
-  setSaveStatus(contact ? '✓ All changes saved' : 'Edits save automatically');
+  setSaveStatus(contact ? '✓ All changes saved' : 'Create a contact or write a message to get started');
+  updateContactControls();
   renderContacts(); renderHistory(); await updateMessageCount();
   (contact ? $('message') : $('contact-name')).focus();
 }
@@ -175,12 +200,13 @@ function openSettings() {
 }
 function setBusy(value) {
   busy = value;
-  for (const id of ['contact-name', 'contact-phone', 'message', 'new-contact', 'all-history', 'open-settings', 'setup-button', 'export-history', 'import-history', 'open-bulk', 'export-contacts', 'template-contacts', 'import-contacts', 'bulk-search', 'bulk-message', 'bulk-select', 'bulk-clear', 'bulk-send']) $(id).disabled = value;
+  for (const id of ['contact-name', 'contact-phone', 'message', 'open-admin', 'new-contact', 'all-history', 'open-settings', 'setup-button', 'export-history', 'import-history', 'open-bulk', 'export-contacts', 'template-contacts', 'import-contacts', 'bulk-search', 'bulk-message', 'bulk-select', 'bulk-clear', 'bulk-send']) $(id).disabled = value;
   for (const checkbox of $('bulk-contacts').querySelectorAll('input')) checkbox.disabled = value;
-  renderContacts(); updateSendButton();
+  for (const button of $('bulk-selected').querySelectorAll('button')) button.disabled = value;
+  renderContacts(); updateContactControls();
 }
 async function prepareSend() {
-  if (busy) return;
+  if (busy || editingContact) return;
   if (!validatePhone()) { $('contact-phone').focus(); return; }
   if (!state.settings.configured) { openSettings(); return; }
   if (!(await flushEditor())) return;
@@ -213,33 +239,77 @@ $('search').addEventListener('input', renderContacts);
 $('history-search').addEventListener('input', renderHistory);
 $('history-filter').addEventListener('change', renderHistory);
 $('new-contact').addEventListener('click', () => selectContact(null));
+async function saveContactExplicitly() {
+  if (busy) return;
+  clearTimeout(timer);
+  if (!validatePhone()) return;
+  setBusy(true);
+  try {
+    if (await queueSave(true)) {
+      editingContact = false;
+      updateContactControls();
+      setSaveStatus('✓ All changes saved');
+      $('compose-title').textContent = `A message for ${$('contact-name').value || formatPhone($('contact-phone').value)}.`;
+      $('compose-subtitle').textContent = 'Send your next message. Click Edit to change contact details.';
+      toast('Contact saved.');
+    }
+  } finally { setBusy(false); }
+}
+$('create-contact').addEventListener('click', saveContactExplicitly);
+$('save-contact').addEventListener('click', saveContactExplicitly);
+$('edit-contact').addEventListener('click', async () => {
+  if (busy || !(await flushEditor())) return;
+  editingContact = true;
+  updateContactControls();
+  setSaveStatus('Click Save when you finish editing');
+  $('contact-name').focus();
+});
+$('cancel-contact').addEventListener('click', () => {
+  if (busy) return;
+  const contact = state.contacts.find(c => c.id === selectedId);
+  $('contact-name').value = contact.name;
+  $('contact-phone').value = contact.phone;
+  lastPhoneDigits = contact.phone;
+  editingContact = false;
+  $('contact-error').hidden = true;
+  $('contact-phone').setAttribute('aria-invalid', 'false');
+  updateContactControls();
+  flushEditor().then(saved => { if (saved) setSaveStatus('✓ All changes saved'); });
+});
 $('contact-name').addEventListener('input', scheduleSave);
-$('contact-name').addEventListener('blur', () => { if (!busy) flushEditor(); });
+$('contact-name').addEventListener('blur', () => { if (!busy && !editingContact && selectedId) flushEditor(); });
 $('contact-phone').addEventListener('beforeinput', event => {
-  if (event.data && /[^0-9]/.test(event.data)) {
+  if (event.data && /[^0-9+\s]/.test(event.data)) {
     event.preventDefault();
-    validatePhone('Only numbers (0–9) can be entered.');
+    validatePhone('Use digits, spaces, or a leading +94 prefix.');
   }
 });
 $('contact-phone').addEventListener('paste', event => {
+  const input = $('contact-phone');
+  if (input.readOnly || input.disabled) return;
   const text = event.clipboardData?.getData('text') || '';
-  if (/[^0-9]/.test(text)) {
-    event.preventDefault();
-    validatePhone('Paste numbers only, without spaces or a country code.');
+  event.preventDefault();
+  if (/[^0-9+\s]/.test(text)) {
+    validatePhone('Paste a mobile number using digits, spaces, or a +94 prefix.');
+    return;
   }
+  input.setRangeText(text.replace(/\s/g, ''), input.selectionStart, input.selectionEnd, 'end');
+  input.dispatchEvent(new Event('input', { bubbles: true }));
 });
 $('contact-phone').addEventListener('input', () => {
   // Fallback for autofill, drag/drop and input methods without cancellable beforeinput.
-  if (/[^0-9]/.test($('contact-phone').value)) {
+  const cleaned = window.phoneValidation.cleanPhone($('contact-phone').value);
+  if (!/^\+?[0-9]*$/.test(cleaned)) {
     $('contact-phone').value = lastPhoneDigits;
-    validatePhone('Only numbers (0–9) can be entered.');
+    validatePhone('Use digits with an optional leading +94 prefix.');
     return;
   }
+  if ($('contact-phone').value !== cleaned) $('contact-phone').value = cleaned;
   lastPhoneDigits = $('contact-phone').value;
   scheduleSave();
   validatePhone();
 });
-$('contact-phone').addEventListener('blur', () => { if (!busy) { validatePhone(); flushEditor(); } });
+$('contact-phone').addEventListener('blur', () => { if (!busy) { validatePhone(); if (!editingContact && selectedId) flushEditor(); } });
 $('message').addEventListener('input', () => { scheduleSave(); updateMessageCount(); });
 $('message').addEventListener('blur', () => { if (!busy) flushEditor(); });
 $('send-button').addEventListener('click', prepareSend);
@@ -250,6 +320,7 @@ $('close-settings').addEventListener('click', () => $('settings-dialog').close()
 $('all-history').addEventListener('click', async () => {
   if (!(await flushEditor())) return;
   $('compose-view').hidden = true; $('history-view').hidden = false; $('page-label').textContent = 'Message history'; renderHistory();
+  window.dispatchEvent(new Event('workspace-navigation'));
   $('bulk-view').hidden = true;
 });
 let backupInProgress = false;
@@ -284,10 +355,14 @@ async function transfer(action) {
   finally { backupInProgress = false; setBusy(false); }
 }
 $('export-history').addEventListener('click', () => transfer(async () => {
-  if (await window.ekrain.exportHistory()) toast('Backup downloaded. It contains readable contacts and messages; store it safely.');
+  try {
+    if (await window.ekrain.exportHistory({ password: $('backup-password').value, confirmPassword: $('backup-confirm').value })) toast('Encrypted CSV backup downloaded. Keep its password safe for restoring.');
+  } finally { $('backup-password').value = ''; $('backup-confirm').value = ''; }
 }));
 $('import-history').addEventListener('click', () => transfer(async () => {
-  const result = await window.ekrain.importHistory();
+  let result;
+  try { result = await window.ekrain.importHistory({ password: $('backup-password').value }); }
+  finally { $('backup-password').value = ''; $('backup-confirm').value = ''; }
   if (!result) return;
   state = await window.ekrain.load(); selectedId = null; bulkSelection.clear();
   $('contact-name').value = ''; $('contact-phone').value = ''; $('message').value = '';
@@ -312,17 +387,40 @@ $('import-contacts').addEventListener('click', () => transfer(async () => {
 }));
 const bulkSelection = new Set();
 let pendingBulk = null;
-function visibleBulkContacts() { return state.contacts.filter(c => searchMatches(c, $('bulk-search').value.trim().toLowerCase())); }
+function matchingBulkContacts() { return state.contacts.filter(c => searchMatches(c, $('bulk-search').value.trim().toLowerCase())); }
+function visibleBulkContacts() { return matchingBulkContacts().slice(0, 6); }
+function renderBulkSelection() {
+  $('bulk-selected').replaceChildren();
+  for (const contact of state.contacts.filter(c => bulkSelection.has(c.id))) {
+    const chip = create('span', 'recipient-chip');
+    const description = `${contact.name || 'Unnamed'} · ${formatPhone(contact.phone)}`;
+    const remove = create('button', 'remove-recipient', '×');
+    remove.type = 'button';
+    remove.setAttribute('aria-label', `Remove ${description}`);
+    remove.disabled = busy;
+    remove.addEventListener('click', () => {
+      if (busy) return;
+      bulkSelection.delete(contact.id);
+      renderBulkContacts();
+    });
+    chip.append(create('span', '', description), remove);
+    $('bulk-selected').append(chip);
+  }
+  if (!bulkSelection.size) $('bulk-selected').append(create('span', 'selection-empty', 'No recipients selected yet.'));
+}
 function renderBulkContacts() {
   $('bulk-contacts').replaceChildren();
   for (const contact of visibleBulkContacts()) {
     const label = create('label', 'bulk-contact');
     const check = create('input'); check.type = 'checkbox'; check.checked = bulkSelection.has(contact.id); check.disabled = busy;
-    check.addEventListener('change', () => { if (check.checked) bulkSelection.add(contact.id); else bulkSelection.delete(contact.id); updateBulkCount(); });
+    check.addEventListener('change', () => { if (check.checked) bulkSelection.add(contact.id); else bulkSelection.delete(contact.id); renderBulkSelection(); updateBulkCount(); });
     label.append(check, create('span', '', `${contact.name || 'Unnamed'} · ${formatPhone(contact.phone)}`));
     $('bulk-contacts').append(label);
   }
   if (!$('bulk-contacts').children.length) $('bulk-contacts').append(create('p', '', 'No contacts found. Add or upload contacts first.'));
+  const count = matchingBulkContacts().length;
+  $('bulk-results-hint').textContent = count > 6 ? `Showing 6 of ${count} contacts. Search by name or number to find others.` : `${count} matching ${count === 1 ? 'contact' : 'contacts'}. Search by name or number.`;
+  renderBulkSelection();
   updateBulkCount();
 }
 async function updateBulkCount() {
@@ -335,6 +433,7 @@ async function updateBulkCount() {
 $('open-bulk').addEventListener('click', async () => {
   if (busy || !(await flushEditor())) return;
   $('compose-view').hidden = true; $('history-view').hidden = true; $('bulk-view').hidden = false;
+  window.dispatchEvent(new Event('workspace-navigation'));
   $('page-label').textContent = 'Bulk SMS'; renderBulkContacts();
 });
 $('bulk-search').addEventListener('input', renderBulkContacts);
@@ -355,6 +454,21 @@ function showBulkProgress(result) {
   $('bulk-progress').textContent = `${result.completed} of ${result.total} processed · ${result.accepted} accepted · ${result.failed} failed · ${result.unknown} unconfirmed` + (result.remaining !== undefined ? ` · ${result.remaining} not sent. Check your account dashboard before resending unconfirmed messages.` : '');
 }
 window.ekrain.onBulkProgress(showBulkProgress);
+function updateSidebarNavigation() {
+  const active = $('settings-dialog').open ? 'open-settings'
+    : !$('admin-view').hidden ? 'open-admin'
+      : !$('bulk-view').hidden ? 'open-bulk'
+        : !$('history-view').hidden ? 'all-history' : null;
+  for (const id of ['all-history', 'open-bulk', 'open-admin', 'open-settings']) {
+    if (id === active) $(id).setAttribute('aria-current', 'page');
+    else $(id).removeAttribute('aria-current');
+  }
+}
+const navigationObserver = new MutationObserver(updateSidebarNavigation);
+for (const id of ['admin-view', 'bulk-view', 'history-view', 'settings-dialog']) {
+  navigationObserver.observe($(id), { attributes: true, attributeFilter: ['hidden', 'open'] });
+}
+updateSidebarNavigation();
 $('bulk-stop').addEventListener('click', async () => {
   $('bulk-stop').disabled = true;
   try { await window.ekrain.stopBulk(); } catch (error) { toast(error.message, true); }

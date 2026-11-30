@@ -5,14 +5,20 @@ const path = require('node:path');
 const { Store } = require('./store');
 const { sendSms } = require('./gateway');
 const { messageInfo } = require('./domain');
-const { serializeBackup, parseBackup, MAX_BACKUP_BYTES } = require('./backup');
+const { encryptBackup, decryptBackup, validatePassword, parseBackup, MAX_BACKUP_BYTES } = require('./backup');
 const { readContacts, writeContacts } = require('./contacts');
 const { randomUUID } = require('node:crypto');
+const { AdminVault } = require('./admin-vault');
 
 if (!app.isPackaged && process.env.EKRAIN_TEST_DATA) app.setPath('userData', process.env.EKRAIN_TEST_DATA);
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) app.quit();
-let win, store;
+let win, store, vault;
+let adminOperation = false;
+function lockAdmin() {
+  vault?.lock();
+  if (win && !win.isDestroyed()) win.webContents.send('admin:locked');
+}
 let sending = false;
 let backingUp = false;
 function requireWorkspaceIdle() {
@@ -40,11 +46,13 @@ function createWindow() {
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', event => event.preventDefault());
   win.webContents.session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
+  win.on('blur', lockAdmin);
+  win.webContents.on('did-start-loading', lockAdmin);
   win.on('close', event => {
     if (backingUp) { event.preventDefault(); return; }
     if (sending) { event.preventDefault(); dialog.showMessageBoxSync(win, { type: 'info', message: 'Please wait for sending to finish.', detail: 'Each request takes up to 30 seconds. You can stop a bulk send after its current request.' }); }
   });
-  win.on('closed', () => { win = null; });
+  win.on('closed', () => { vault?.lock(); win = null; });
   win.loadFile(path.join(__dirname, 'renderer/index.html'));
 }
 
@@ -52,6 +60,27 @@ if (gotLock) app.whenReady().then(() => {
   app.setAboutPanelOptions({ applicationName: 'Ekrain SMS service' });
   try { store = new Store(app.getPath('userData')); }
   catch (error) { dialog.showErrorBox('Unable to open your SMS history', `${error.message}\nYour saved files have not been overwritten.\n${app.getPath('userData')}`); app.quit(); return; }
+  vault = new AdminVault(app.getPath('userData'), safeStorage);
+  const adminHandler = handler => async input => {
+    if (adminOperation) throw new Error('Please wait for the current admin operation.');
+    adminOperation = true;
+    try { return await handler(input); } finally { adminOperation = false; }
+  };
+  register('admin:status', () => vault.status());
+  register('admin:lock', () => { lockAdmin(); });
+  register('admin:setup-request', adminHandler(async input => {
+    requireWorkspaceIdle();
+    if (sending) throw new Error('Wait for SMS sending to finish.');
+    const credentials = readCredentials();
+    if (!credentials.apiKey) throw new Error('Configure your SMS account in Settings before requesting an OTP.');
+    sending = true;
+    try { return await vault.requestSetup(input, message => sendSms(credentials, message)); }
+    finally { sending = false; }
+  }));
+  register('admin:setup-verify', adminHandler(input => vault.verifySetup(input?.code)));
+  register('admin:login', adminHandler(input => vault.login(input?.password)));
+  register('admin:list', adminHandler(() => vault.list()));
+  register('admin:change-password', adminHandler(input => vault.changePassword(input)));
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     ...(process.platform === 'darwin' ? [{ label: 'Ekrain SMS service', submenu: [{ label: 'About Ekrain SMS service', role: 'about' }, { type: 'separator' }, { role: 'quit' }] }] : []),
     { label: 'Edit', submenu: [{ role: 'undo' }, { role: 'redo' }, { type: 'separator' }, { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'selectAll' }] },
@@ -88,15 +117,20 @@ if (gotLock) app.whenReady().then(() => {
   register('history:export', async input => {
     requireWorkspaceIdle();
     if (sending) throw new Error('Wait for the message to finish before downloading a backup.');
+    validatePassword(input?.password);
+    if (input.password !== input.confirmPassword) throw new Error('The backup passwords do not match.');
+    vault.requireConfigured();
     backingUp = true;
     let temporary;
     try {
-      const result = await dialog.showSaveDialog(win, { title: 'Download backup', defaultPath: `Ekrain-backup-${new Date().toISOString().slice(0, 10)}.json`, filters: [{ name: 'SMS backup', extensions: ['json'] }] });
+      const result = await dialog.showSaveDialog(win, { title: 'Download encrypted backup', defaultPath: `Ekrain-backup-${new Date().toISOString().slice(0, 10)}.csv`, filters: [{ name: 'Encrypted SMS backup', extensions: ['csv'] }] });
       if (result.canceled) return false;
-      const encrypted = serializeBackup(store.snapshot());
+      const encrypted = await encryptBackup(store.snapshot(), input.password);
       temporary = `${result.filePath}.${randomUUID()}.tmp`;
       fs.writeFileSync(temporary, encrypted, { mode: 0o600, flag: 'wx' });
-      fs.renameSync(temporary, result.filePath);
+      const recordId = vault.record(result.filePath, encrypted, input.password);
+      try { fs.renameSync(temporary, result.filePath); }
+      catch (error) { vault.removeRecord(recordId); throw error; }
       return true;
     } finally {
       if (temporary && fs.existsSync(temporary)) fs.unlinkSync(temporary);
@@ -112,7 +146,10 @@ if (gotLock) app.whenReady().then(() => {
       if (result.canceled || !result.filePaths.length) return false;
       const file = result.filePaths[0];
       if (fs.statSync(file).size > MAX_BACKUP_BYTES) throw new Error('The backup is too large. The limit is 50 MB.');
-      const restored = parseBackup(fs.readFileSync(file, 'utf8'));
+      const text = fs.readFileSync(file, 'utf8');
+      const restored = text.startsWith('format,version,salt,iv,tag,payload')
+        ? await decryptBackup(text, input?.password)
+        : parseBackup(text);
       const current = store.snapshot();
       const confirmation = await dialog.showMessageBox(win, {
         type: 'warning', title: 'Replace contacts and history?', message: `Restore ${restored.contacts.length} contacts and ${restored.messages.length} message records?`,
@@ -120,6 +157,7 @@ if (gotLock) app.whenReady().then(() => {
         buttons: ['Cancel', 'Restore backup'], defaultId: 0, cancelId: 0, noLink: true
       });
       if (confirmation.response !== 1) return false;
+      if (text.startsWith('format,version,salt,iv,tag,payload') && vault.status().configured) vault.record(file, text, input.password);
       store.restore(restored);
       return { contacts: restored.contacts.length, messages: restored.messages.length };
     } finally { backingUp = false; }

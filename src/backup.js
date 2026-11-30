@@ -8,8 +8,8 @@ const MAX_BACKUP_BYTES = 50 * 1024 * 1024;
 const AAD = Buffer.from(`${FORMAT}:1`);
 
 function validatePassword(password) {
-  if (typeof password !== 'string' || password.length < 12 || password.length > 1024) {
-    throw new Error('Use a backup password between 12 and 1,024 characters.');
+  if (typeof password !== 'string' || password.length < 4 || password.length > 1024) {
+    throw new Error('Use a password between 4 and 1,024 characters.');
   }
 }
 function validateWorkspace(data) {
@@ -76,7 +76,7 @@ function serializeBackup(workspace) {
 }
 function parseBackup(text) {
   if (typeof text !== 'string' || Buffer.byteLength(text) > MAX_BACKUP_BYTES) throw new Error('The backup exceeds the 50 MB limit.');
-  if (text.startsWith(HEADER)) throw new Error('This is an older encrypted backup. Restore it in the previous app version with its original password, then download a new password-free backup.');
+  if (text.startsWith(HEADER)) throw new Error('Enter the original backup password to restore this encrypted CSV.');
   let data;
   try { data = JSON.parse(text); } catch { throw new Error('Choose a valid Ekrain JSON backup.'); }
   if (data?.format !== 'ekrain-backup' || data.version !== 1) throw new Error('Unsupported backup format or version.');

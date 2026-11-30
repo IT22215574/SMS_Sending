@@ -11,8 +11,11 @@ test('foreign, landline, malformed, and incomplete numbers are rejected', () => 
 test('length warnings require exactly ten digits', () => {
   for (const input of ['', '077123456', '07712345678', '94771234567', '0094771234567']) assert.throws(() => normalizePhone(input), /exactly 10 digits/);
 });
-test('letters, symbols, whitespace and formatted numbers are rejected', () => {
-  for (const input of ['077123456a', '077 123 4567', '+94771234567', '(077) 123-4567', '0771234567\n']) assert.throws(() => normalizePhone(input), /numbers only/);
+test('local and +94 numbers ignore whitespace and normalize to local digits', () => {
+  for (const input of ['077 123 4567', '+94771234567', ' +94 77 123 4567 ', '077\u00a0123\u202f4567', '0771234567\n']) assert.equal(normalizePhone(input), '0771234567');
+});
+test('letters and unsupported punctuation are rejected', () => {
+  for (const input of ['077123456a', '(077) 123-4567', '077+1234567']) assert.throws(() => normalizePhone(input), /numbers only/);
   assert.throws(() => normalizePhone('0111234567'), /start with 07/);
 });
 test('GSM extended characters consume two units and multipart boundaries are respected', () => {
